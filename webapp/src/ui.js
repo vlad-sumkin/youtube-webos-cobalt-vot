@@ -16,6 +16,11 @@ import {
 } from './subtitle-shortcut.js';
 import { createSettingsHeader } from './ui-header.mjs';
 import { readTvInformation } from './tv-information.mjs';
+import './vot/vot.css';
+import { toggleVot } from './vot/controller.js';
+import { getValidOAuthToken, signOutYandex } from './vot/bridge.js';
+import { openVotAuthModal, isVotAuthModalOpen } from './vot/auth-modal.js';
+import { showVotToast } from './vot/controller.js';
 
 let lastTabIndex = 0;
 
@@ -36,6 +41,7 @@ export function userScriptStartUI() {
     1.1, 1.2, 1.25, 1.3, 1.4, 1.5, 1.6, 1.7, 1.75, 1.8, 1.9, 2
   ];
   let lastGreenKeyAt = 0;
+  let lastVotKeyAt = 0;
   let activePage = 'general';
   const pages = {};
   const categoryControls = {};
@@ -49,6 +55,12 @@ export function userScriptStartUI() {
   let directionMoveFrame = null;
   let heldActivationControl = null;
   let heldBack = false;
+  const actionHandlers = {};
+  let actionTabIndex = 1900;
+
+  function votText(key) {
+    return languageText('vot', key);
+  }
 
   function getDirectionFromEvent(evt) {
     const key = (evt.key || '').toLowerCase();
@@ -351,11 +363,16 @@ export function userScriptStartUI() {
   const categories = [
     ['general', 'menuGeneral', 'menuGeneralDescription', '⚙'],
     ['playback', 'menuPlayback', 'menuPlaybackDescription', '▶'],
+    ['vot', 'menuVot', 'menuVotDescription', '♫'],
     ['appearance', 'menuAppearance', 'menuAppearanceDescription', '◐'],
     ['sponsorblock', 'menuSponsorBlock', 'menuSponsorBlockDescription', '◈'],
     ['remote', 'menuRemote', 'menuRemoteDescription', '⌘'],
     ['information', 'menuInformation', 'menuInformationDescription', 'ⓘ']
   ];
+  const categoryLabel = (key) => {
+    const localized = votText(key);
+    return localized !== key ? localized : text(key);
+  };
   categories.forEach(([key, titleKey, descriptionKey, symbol], index) => {
     const wrapper = document.createElement('div');
     wrapper.classList.add('ytaf-category-wrapper');
@@ -372,7 +389,7 @@ export function userScriptStartUI() {
     icon.setAttribute('aria-hidden', 'true');
     icon.textContent = symbol;
     const label = document.createElement('span');
-    label.textContent = text(titleKey);
+    label.textContent = categoryLabel(titleKey);
     control.appendChild(icon);
     control.appendChild(label);
     wrapper.appendChild(control);
@@ -393,10 +410,10 @@ export function userScriptStartUI() {
     page.setAttribute('role', 'tabpanel');
     page.setAttribute('aria-labelledby', control.id);
     const heading = document.createElement('h2');
-    heading.textContent = text(titleKey);
+    heading.textContent = categoryLabel(titleKey);
     const description = document.createElement('p');
     description.classList.add('ytaf-page-description');
-    description.textContent = text(descriptionKey);
+    description.textContent = categoryLabel(descriptionKey);
     page.appendChild(heading);
     page.appendChild(description);
     pages[key] = page;
@@ -419,6 +436,7 @@ export function userScriptStartUI() {
     row.setAttribute('tabindex', infoIndex++);
     row.dataset.ytafControl = 'info';
     pages[page].appendChild(row);
+    return row;
   }
 
 
@@ -641,6 +659,137 @@ export function userScriptStartUI() {
   );
   pages.sponsorblock.appendChild(sponsorBlock);
 
+  function addVotAction(id, label, btnText, hint, onActivate) {
+    const wrapper = document.createElement('div');
+    wrapper.classList.add('ytaf-action-wrapper');
+    const desc = document.createElement('div');
+    desc.classList.add('desc');
+    const titleEl = document.createElement('div');
+    titleEl.textContent = label;
+    desc.appendChild(titleEl);
+    const hintEl = document.createElement('div');
+    hintEl.classList.add('ytaf-desc-hint');
+    hintEl.textContent = hint || '';
+    desc.appendChild(hintEl);
+    const btn = document.createElement('div');
+    btn.setAttribute('id', id);
+    btn.setAttribute('tabindex', actionTabIndex++);
+    btn.classList.add('ytaf-action-btn');
+    btn.dataset.ytafControl = 'action';
+    btn.textContent = btnText;
+    wrapper.appendChild(desc);
+    wrapper.appendChild(btn);
+    actionHandlers[id] = onActivate;
+    wrapper.addEventListener('click', (evt) => {
+      if (Number(wrapper.dataset.ytafIgnoreClickUntil || 0) > Date.now()) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        return;
+      }
+      if (typeof btn.focus === 'function') btn.focus();
+      onActivate();
+    }, true);
+    btn.addEventListener('focus', () => wrapper.classList.add('ytaf-focused'));
+    btn.addEventListener('blur', () => wrapper.classList.remove('ytaf-focused'));
+    pages.vot.appendChild(wrapper);
+    return { wrapper, desc, titleEl, hintEl, btn };
+  }
+
+  const isYandexSignedIn = () => Boolean(
+    typeof getValidOAuthToken === 'function' ? getValidOAuthToken() : configRead('votOAuthToken')
+  );
+  const accountCtrl = addVotAction('__vot_yandex_account', votText('votAccountStatus'), '', '', () => {
+    if (isYandexSignedIn()) {
+      if (typeof signOutYandex === 'function') signOutYandex();
+      refreshYandexAccountRow();
+      if (typeof showVotToast === 'function') showVotToast(votText('votSignedOutToast'), 3500, 'yellow');
+    } else if (typeof openVotAuthModal === 'function') {
+      openVotAuthModal(() => refreshYandexAccountRow());
+    }
+  });
+  function refreshYandexAccountRow() {
+    const signedIn = isYandexSignedIn();
+    const user = configRead('votOAuthUser') || 'Yandex';
+    accountCtrl.hintEl.textContent = signedIn
+      ? votText('votAccountSignedIn').replace('{user}', String(user))
+      : votText('votAccountGuestHint');
+    accountCtrl.btn.textContent = signedIn
+      ? votText('votAccountActionSignOut')
+      : votText('votAccountActionSignIn');
+  }
+  refreshYandexAccountRow();
+
+  pages.vot.appendChild(
+    checkboxTools.add(
+      '__enable_vot',
+      votText('enableVot'),
+      configRead('enableVot') !== false,
+      callbackConfig('enableVot')
+    )
+  );
+  pages.vot.appendChild(
+    checkboxTools.add(
+      '__vot_auto_translate',
+      votText('votAutoTranslate'),
+      Boolean(configRead('votAutoTranslate')),
+      callbackConfig('votAutoTranslate')
+    )
+  );
+  pages.vot.appendChild(
+    checkboxTools.add(
+      '__vot_live_voices',
+      votText('votLiveVoices'),
+      configRead('votLiveVoices') !== false,
+      callbackConfig('votLiveVoices'),
+      { hint: votText('votLiveVoicesHint') }
+    )
+  );
+  pages.vot.appendChild(
+    choiceTools.add(
+      '__vot_target_lang',
+      votText('votTargetLang'),
+      configRead('votTargetLang') || 'ru',
+      [
+        { value: 'ru', label: votText('votLangRu') },
+        { value: 'en', label: votText('votLangEn') },
+        { value: 'kk', label: votText('votLangKk') },
+        { value: 'uk', label: votText('votLangUk') }
+      ],
+      callbackConfig('votTargetLang')
+    )
+  );
+  pages.vot.appendChild(
+    choiceTools.add(
+      '__vot_audio_volume',
+      votText('votAudioVolume'),
+      typeof configRead('votAudioVolume') === 'number' ? configRead('votAudioVolume') : 100,
+      [25, 50, 75, 100, 125, 150].map((v) => ({ value: v, label: `${v}%` })),
+      callbackConfig('votAudioVolume')
+    )
+  );
+  pages.vot.appendChild(
+    choiceTools.add(
+      '__vot_video_volume',
+      votText('votVideoVolume'),
+      typeof configRead('votVideoVolume') === 'number' ? configRead('votVideoVolume') : 15,
+      [0, 10, 15, 25, 40, 60].map((v) => ({ value: v, label: `${v}%` })),
+      callbackConfig('votVideoVolume')
+    )
+  );
+  pages.vot.appendChild(
+    choiceTools.add(
+      '__vot_shortcut_key',
+      votText('votShortcutKey'),
+      configRead('votShortcutKey') || 'red',
+      [
+        { value: 'red', label: votText('votKeyRed') },
+        { value: '0', label: votText('votKey0') },
+        { value: 'yellow', label: votText('votKeyYellow') }
+      ],
+      callbackConfig('votShortcutKey')
+    )
+  );
+
   addInfo('playback', text('menuScreenOff'), text('menuBlueShort'));
   addInfo('playback', text('menuVisualizer'), text('menuBlueLong'));
   addInfo('remote', text('menuGreen'), text('menuToggleSettings'));
@@ -648,7 +797,8 @@ export function userScriptStartUI() {
   addInfo('remote', text('menuBlueLong'), text('menuVisualizer'));
   addInfo('remote', '← / →', text('menuVisualizerStyles'));
   addInfo('remote', '1 / 3', text('menuSpeedShortcut'));
-  addInfo('remote', '0', text('menuSubtitleShortcut'));
+  addInfo('remote', 'Red / 0 / Yellow', votText('menuVotShortcut'));
+  addInfo('remote', '0 / 2', text('menuSubtitleShortcut'));
   const tvInfo = readTvInformation(
     window.navigator && window.navigator.userAgent,
     window.screen
@@ -824,6 +974,7 @@ export function userScriptStartUI() {
   }
 
   function guardMenuFocus(evt) {
+    if (typeof isVotAuthModalOpen === 'function' && isVotAuthModalOpen()) return;
     if (
       isContainerOpen() &&
       evt.target &&
@@ -874,7 +1025,16 @@ export function userScriptStartUI() {
     setTimeout(restoreFocus, 0);
   }
 
+  function isVotShortcut(evt) {
+    const bound = typeof configRead === 'function' ? configRead('votShortcutKey') || 'red' : 'red';
+    const kc = getRemoteKeyCode(evt);
+    if (bound === 'red') return kc === 403 || evt.key === 'ColorF0Red';
+    if (bound === 'yellow') return kc === 405 || kc === 170 || evt.key === 'ColorF2Yellow';
+    return evt.key === '0' || evt.code === 'Digit0' || kc === 48;
+  }
+
   const eventHandler = (evt) => {
+    if (typeof isVotAuthModalOpen === 'function' && isVotAuthModalOpen()) return true;
     const menuOpen = isContainerOpen();
     const focusInsideMenu = menuOpen && menuHasFocus();
     const eventDirection = menuOpen ? getDirectionFromEvent(evt) : null;
@@ -971,6 +1131,10 @@ export function userScriptStartUI() {
             enterPage();
           } else if (kind === 'choice') {
             choiceTools.cycle(focusedElement.id);
+          } else if (kind === 'action') {
+            if (typeof actionHandlers === 'object' && actionHandlers[focusedElement.id]) {
+              actionHandlers[focusedElement.id]();
+            }
           } else if (kind !== 'info') {
             checkboxTools.toggleCheck(focusedElement.id);
           }
@@ -992,6 +1156,23 @@ export function userScriptStartUI() {
         } else {
           closeContainer();
         }
+      }
+      return false;
+    }
+
+    if (
+      !menuOpen &&
+      typeof isVotShortcut === 'function' &&
+      isVotShortcut(evt) &&
+      !isNumericInputContext(evt) &&
+      (!document.body || !document.body.classList || !document.body.classList.contains('WEB_PAGE_TYPE_SEARCH'))
+    ) {
+      evt.preventDefault();
+      evt.stopPropagation();
+      const now = Date.now();
+      if (evt.type === 'keydown' && !evt.repeat && now - lastVotKeyAt > 350 && typeof toggleVot === 'function') {
+        lastVotKeyAt = now;
+        toggleVot();
       }
       return false;
     }
@@ -1061,6 +1242,16 @@ export function userScriptStartUI() {
   setTimeout(() => {
     showNotification(text('openHint'), 3000, 'green');
   }, 2000);
+  if (configRead('enableVot') !== false) {
+    setTimeout(() => {
+      const bound = configRead('votShortcutKey') || 'red';
+      const keyLabel = bound === 'red'
+        ? votText('votKeyRed')
+        : (bound === 'yellow' ? votText('votKeyYellow') : '0');
+      const variant = bound === 'red' ? 'red' : (bound === 'yellow' ? 'yellow' : 'cyan');
+      showNotification(votText('votStartHint').replace('{key}', keyLabel), 3500, variant);
+    }, 2200);
+  }
 }
 
 export function showNotification(text, time = 3000, variant = 'yellow') {

@@ -20,3 +20,5 @@
 /ipks-official/*.tar.gz
 /webapp/.build-stamp*
 /cobalt-bin/*-logging.xz
+/.cobalt-2.9.0-runtime/
+/output/

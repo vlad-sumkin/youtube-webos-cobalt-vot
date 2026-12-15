@@ -194,6 +194,22 @@ export function isSubtitleShortcut(evt) {
   if (!evt || evt.type !== 'keydown' || evt.repeat) return false;
   if (isEditableTarget(evt.target) || !isPlayerPage()) return false;
 
+  const votKey =
+    typeof window !== 'undefined' &&
+    window.__ytafConfigState &&
+    window.__ytafConfigState.votShortcutKey
+      ? window.__ytafConfigState.votShortcutKey
+      : 'red';
+
+  if (votKey === '0') {
+    return (
+      evt.key === '2' ||
+      evt.code === 'Digit2' ||
+      evt.keyCode === 50 ||
+      evt.which === 50
+    );
+  }
+
   return (
     evt.key === '0' ||
     evt.code === 'Digit0' ||

@@ -24,6 +24,7 @@
     "@babel/runtime-corejs3": "^7.29.7",
     "@webcomponents/webcomponentsjs": "^2.8.0",
     "core-js-pure": "^3.49.0",
+    "qrcode": "^1.5.4",
     "regenerator-runtime": "^0.14.1",
     "whatwg-fetch": "^3.6.20"
   },

@@ -24,7 +24,17 @@ const defaultConfig = {
   enableDeArrow: false,
   enableDeArrowTitles: true,
   enableDeArrowThumbnails: true,
-  hideYouTubeLogo: false
+  hideYouTubeLogo: false,
+  enableVot: true,
+  votAutoTranslate: false,
+  votTargetLang: 'ru',
+  votLiveVoices: true,
+  votAudioVolume: 100,
+  votVideoVolume: 15,
+  votShortcutKey: 'red',
+  votOAuthToken: '',
+  votOAuthExpiresAt: 0,
+  votOAuthUser: ''
 };
 
 let localConfig = window.__ytafConfigState;

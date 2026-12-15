@@ -10,7 +10,8 @@ const SPONSORED_QR_LABELS = {
   it: 'Blocca popup con codici QR sponsorizzati',
   nl: 'Gesponsorde QR-codepop-ups blokkeren',
   pl: 'Blokuj sponsorowane wyskakujące kody QR',
-  pt: 'Bloquear pop-ups de códigos QR patrocinados'
+  pt: 'Bloquear pop-ups de códigos QR patrocinados',
+  ru: 'Блокировать рекламные QR-коды'
 };
 
 function getLabel() {

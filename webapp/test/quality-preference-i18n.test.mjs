@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { createSettingsHeader } from '../src/ui-header.mjs';
 import { readTvInformation } from '../src/tv-information.mjs';
 
-const LOCALES = ['de', 'en', 'es', 'fr', 'it', 'nl', 'pl', 'pt'];
+const LOCALES = ['de', 'en', 'es', 'fr', 'it', 'nl', 'pl', 'pt', 'ru'];
 const QUALITY_KEYS = ['qualityPreference', 'qualityAuto', 'qualityMax'];
 
 function loadLocale(code) {
@@ -27,7 +27,7 @@ function loadLanguageHelpers(navigatorLanguages) {
   const stripped = indexSource
     .replace(/^import\s+\w+\s+from\s+['"]\.\/\w+\.js['"];\s*$/gm, '')
     .replace(
-      'const languages = { de, en, es, fr, it, nl, pl, pt };',
+      'const languages = { de, en, es, fr, it, nl, pl, pt, ru };',
       ''
     )
     .replace(/export\s+function\s+/g, 'function ');
