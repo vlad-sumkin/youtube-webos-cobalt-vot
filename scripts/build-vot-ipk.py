@@ -17,7 +17,7 @@ import time
 
 
 APP_ID = "youtube.leanback.v4"
-VERSION = "2.9.2"
+VERSION = "2.9.3"
 IPK_NAME = f"{APP_ID}_{VERSION}_arm.ipk"
 
 BRIDGE_FILES = ("server.js", "protocol.js", "audio.js", "volume.js", "qr.js", "upload.js")

@@ -250,7 +250,7 @@ export class VotWavPlayer {
         if (this.onBuffering) this.onBuffering(false);
         if (!this.readyNotified && !this.destroyed) { this.readyNotified = true; if (this.onReady) this.onReady(); }
       }
-      if (this.video && !this.video.paused) this.startSource();
+      if (this.video && !this.video.paused && !this.sourceNode) this.startSource();
     }, (err) => {
       this.chunkInflight = false;
       if (this.onBuffering) this.onBuffering(false);

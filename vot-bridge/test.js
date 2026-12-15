@@ -243,6 +243,40 @@ test('addCpn appends 16-char cpn cleanly without duplicating', () => {
   assert.strictEqual(uploader.addCpn(existing), existing);
 });
 
+test('normalizeLangCode and detectAudioLangFromPlayer detect original vs dubbed audio cleanly', () => {
+  assert.strictEqual(uploader.normalizeLangCode('ru-RU.4'), 'ru');
+  assert.strictEqual(uploader.normalizeLangCode('en_US'), 'en');
+  assert.strictEqual(uploader.normalizeLangCode('ja.4'), 'ja');
+  assert.strictEqual(uploader.normalizeLangCode(''), '');
+
+  // Russian single-track video (ASR captions only)
+  assert.strictEqual(uploader.detectAudioLangFromPlayer({
+    streamingData: { adaptiveFormats: [{ mimeType: 'audio/mp4', url: 'https://x' }] },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ kind: 'asr', languageCode: 'ru' }] } }
+  }), 'ru');
+
+  // Japanese original video with English auto-dub marked default
+  assert.strictEqual(uploader.detectAudioLangFromPlayer({
+    streamingData: {
+      adaptiveFormats: [
+        { mimeType: 'audio/mp4', url: 'https://x', audioTrack: { id: 'en-US.10', displayName: 'English', audioIsDefault: true, isAutoDubbed: true } },
+        { mimeType: 'audio/webm', url: 'https://y', audioTrack: { id: 'ja.4', displayName: 'Japanese original', audioIsDefault: false } }
+      ]
+    },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ kind: 'asr', languageCode: 'ja' }, { kind: 'asr', languageCode: 'en-US' }] } }
+  }), 'ja');
+
+  // English original video with Russian dub available
+  assert.strictEqual(uploader.detectAudioLangFromPlayer({
+    streamingData: {
+      adaptiveFormats: [
+        { mimeType: 'audio/mp4', url: 'https://x', audioTrack: { id: 'ru.3', displayName: 'Russian', audioIsDefault: false } },
+        { mimeType: 'audio/mp4', url: 'https://y', audioTrack: { id: 'en-US.4', displayName: 'English (US) original', audioIsDefault: true } }
+      ]
+    }
+  }), 'en');
+});
+
 (async function runAll() {
   for (let i = 0; i < queue.length; i += 1) {
     const t = queue[i];

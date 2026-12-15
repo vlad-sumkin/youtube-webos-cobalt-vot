@@ -729,14 +729,6 @@ export function userScriptStartUI() {
   );
   pages.vot.appendChild(
     checkboxTools.add(
-      '__vot_auto_translate',
-      votText('votAutoTranslate'),
-      Boolean(configRead('votAutoTranslate')),
-      callbackConfig('votAutoTranslate')
-    )
-  );
-  pages.vot.appendChild(
-    checkboxTools.add(
       '__vot_live_voices',
       votText('votLiveVoices'),
       configRead('votLiveVoices') !== false,

@@ -26,7 +26,6 @@ const defaultConfig = {
   enableDeArrowThumbnails: true,
   hideYouTubeLogo: false,
   enableVot: true,
-  votAutoTranslate: false,
   votTargetLang: 'ru',
   votLiveVoices: true,
   votAudioVolume: 100,

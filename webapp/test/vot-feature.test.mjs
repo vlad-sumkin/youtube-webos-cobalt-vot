@@ -35,7 +35,7 @@ test('config.js provides VOT defaults', () => {
   });
   vm.runInContext(`${source}\nthis.__cfg = configRead;`, ctx);
   assert.equal(ctx.__cfg('enableVot'), true);
-  assert.equal(ctx.__cfg('votAutoTranslate'), false);
+  assert.equal(ctx.__cfg('votAutoTranslate'), undefined);
   assert.equal(ctx.__cfg('votTargetLang'), 'ru');
   assert.equal(ctx.__cfg('votLiveVoices'), true);
   assert.equal(ctx.__cfg('votAudioVolume'), 100);
@@ -293,4 +293,184 @@ test('VotWavPlayer ducks/restores video volume via bridge and avoids duplicate p
       globalThis.document = prevDoc;
       globalThis.fetch = prevFetch;
     }
+});
+
+test('VotController enforces watch-page guard, Russian skip, auto-pause while waiting, and toast cleanup on close', async () => {
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevFetch = globalThis.fetch;
+
+  const makeEl = (tag) => {
+    const classes = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      children: [],
+      parentNode: null,
+      style: {},
+      classList: {
+        add(c) { classes.add(c); el.className = Array.from(classes).join(' '); },
+        remove(c) { classes.delete(c); el.className = Array.from(classes).join(' '); },
+        contains(c) { return classes.has(c) || el.className.split(/\s+/).includes(c); }
+      },
+      appendChild(ch) { ch.parentNode = el; el.children.push(ch); return ch; },
+      removeChild(ch) { el.children = el.children.filter((x) => x !== ch); ch.parentNode = null; },
+      get firstElementChild() { return el.children[0] || null; }
+    };
+    return el;
+  };
+
+  const body = makeEl('body');
+  const notifContainer = makeEl('div');
+  notifContainer.classList.add('ytaf-notification-container');
+  body.appendChild(notifContainer);
+
+  let currentVideo = null;
+  let currentPlayerEl = null;
+  const findById = (root, id) => {
+    if (!root) return null;
+    if (root.id === id) return root;
+    for (const c of root.children || []) {
+      const hit = findById(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const winLoc = { href: 'https://www.youtube.com/tv', hash: '', search: '' };
+  globalThis.window = {
+    location: winLoc,
+    localStorage: {},
+    __ytafConfigState: { enableVot: true, votTargetLang: 'ru', votLiveVoices: false, votAudioVolume: 100, votVideoVolume: 15, votShortcutKey: 'red' },
+    dispatchEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+    AudioContext: class DummyAudioCtx {
+      constructor() { this.sampleRate = 48000; this.destination = {}; }
+      createBuffer() { return { copyToChannel() {} }; }
+      createBufferSource() { return { connect() {}, disconnect() {}, start() {} }; }
+    }
+  };
+  globalThis.document = {
+    body,
+    title: 'Test',
+    createElement: makeEl,
+    dispatchEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById(id) {
+      if (id === 'ytlr-player__player-container-player') return currentPlayerEl;
+      return findById(body, id);
+    },
+    querySelector(sel) {
+      if (sel === '.ytaf-notification-container') return notifContainer;
+      if (sel === 'video') return currentVideo;
+      if (sel === '.html5-video-player') return currentPlayerEl;
+      return null;
+    }
+  };
+
+  let fetchCalls = [];
+  let nextTranslateRes = () => ({ status: 'waiting', remainingTime: 5, translationId: 't1' });
+  const wav = Buffer.alloc(44 + 4800 * 2);
+  wav.write('RIFF', 0); wav.writeUInt32LE(36 + 9600, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(9600, 40);
+
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    fetchCalls.push({ url: u, body: opts && opts.body ? JSON.parse(opts.body) : null });
+    if (u.includes('/vot/translate')) {
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => nextTranslateRes() };
+    }
+    if (u.includes('/vot/audio-wav')) {
+      const hdrs = new Map([['X-Vot-Start-Byte', '0'], ['X-Vot-End-Byte', '99'], ['X-Vot-Total-Bytes', '100'], ['X-Vot-Duration-Sec', '0.1'], ['X-Vot-Sample-Rate', '48000']]);
+      return { ok: true, status: 200, headers: { get: (k) => hdrs.get(k) || null }, arrayBuffer: async () => wav.buffer.slice(wav.byteOffset, wav.byteOffset + wav.byteLength) };
+    }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true }) };
+  };
+
+  let ctrl = null;
+  try {
+    const { VotController } = await import('../src/vot/controller.js');
+    ctrl = new VotController();
+
+    // 1) Outside watch page -> statusNoVideo toast & zero bridge calls
+    ctrl.toggle();
+    assert.equal(fetchCalls.length, 0);
+    const tFeed = findById(body, 'ytaf-vot-toast');
+    assert.ok(tFeed && tFeed.firstElementChild.textContent === ru.vot.statusNoVideo);
+
+    // 2) Russian video detected client-side -> statusAlreadyRussian toast & no pause / no bridge call
+    let pauseCount = 0;
+    let playCount = 0;
+    currentVideo = {
+      paused: false, duration: 120, currentTime: 0, playbackRate: 1, volume: 1, muted: false,
+      pause() { this.paused = true; pauseCount += 1; },
+      play() { this.paused = false; playCount += 1; },
+      addEventListener() {}, removeEventListener() {}
+    };
+    body.classList.add('WEB_PAGE_TYPE_WATCH');
+    winLoc.href = 'https://www.youtube.com/tv#/watch?v=ruVid123456';
+    winLoc.hash = '#/watch?v=ruVid123456';
+    currentPlayerEl = {
+      getVideoData: () => ({ video_id: 'ruVid123456' }),
+      getPlayerResponse: () => ({
+        videoDetails: { videoId: 'ruVid123456' },
+        captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ kind: 'asr', languageCode: 'ru' }] } }
+      })
+    };
+    ctrl.toggle();
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(pauseCount, 0);
+    assert.equal(findById(body, 'ytaf-vot-toast').firstElementChild.textContent, ru.vot.statusAlreadyRussian);
+
+    // 3) English video waiting -> auto-pauses video, then bridge same_language skips & resumes
+    winLoc.href = 'https://www.youtube.com/tv#/watch?v=enVid123456';
+    winLoc.hash = '#/watch?v=enVid123456';
+    currentPlayerEl = { getVideoData: () => ({ video_id: 'enVid123456' }), getPlayerResponse: () => null };
+    nextTranslateRes = () => ({ status: 'same_language', statusCode: -2, language: 'ru' });
+    ctrl.toggle();
+    assert.equal(currentVideo.paused, true);
+    assert.equal(pauseCount, 1);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(currentVideo.paused, false);
+    assert.equal(playCount, 1);
+    assert.equal(ctrl.active, false);
+    assert.equal(findById(body, 'ytaf-vot-toast').firstElementChild.textContent, ru.vot.statusAlreadyRussian);
+
+    // 4) Waiting translation pauses video, resumes when audio is ready
+    fetchCalls = [];
+    winLoc.href = 'https://www.youtube.com/tv#/watch?v=jpVid123456';
+    winLoc.hash = '#/watch?v=jpVid123456';
+    currentPlayerEl = { getVideoData: () => ({ video_id: 'jpVid123456' }), getPlayerResponse: () => null };
+    nextTranslateRes = () => ({ status: 'finished', url: 'https://example.com/v.mp3', duration: 10, totalBytes: 100 });
+    ctrl.toggle();
+    assert.equal(currentVideo.paused, true);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(currentVideo.paused, false);
+    assert.equal(ctrl.active, true);
+
+    // 5) Closing video immediately cancels VOT and removes sticky waiting toast
+    ctrl.stop(false, false);
+    nextTranslateRes = () => ({ status: 'waiting', remainingTime: 25, translationId: 't99' });
+    ctrl.toggle();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(ctrl.active, true);
+    assert.ok(findById(body, 'ytaf-vot-toast'));
+    body.classList.remove('WEB_PAGE_TYPE_WATCH');
+    winLoc.href = 'https://www.youtube.com/tv';
+    winLoc.hash = '';
+    ctrl.checkVideoChange();
+    assert.equal(ctrl.active, false);
+    assert.equal(findById(body, 'ytaf-vot-toast'), null);
+  } finally {
+    if (ctrl) ctrl.dispose();
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.fetch = prevFetch;
+  }
 });

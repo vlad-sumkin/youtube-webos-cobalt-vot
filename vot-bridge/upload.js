@@ -38,6 +38,7 @@ const VISIONOS_CLIENTS = [
 const inFlight = new Map();
 const completedKeys = new Set();
 const visitorCache = new Map();
+const audioLangCache = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -168,7 +169,7 @@ async function fetchVisitorId(client, forceRefresh) {
   return id;
 }
 
-async function fetchInnertubeAudioCandidates(videoId, client) {
+async function fetchInnertubePlayer(videoId, client) {
   let vd = await fetchVisitorId(client, false).catch(() => '');
   for (let pass = 0; pass <= 1; pass += 1) {
     const ctx = Object.assign({}, client.ctx);
@@ -186,10 +187,73 @@ async function fetchInnertubeAudioCandidates(videoId, client) {
       vd = await fetchVisitorId(client, true).catch(() => '');
       continue;
     }
-    const formats = (data && data.streamingData && data.streamingData.adaptiveFormats) || [];
-    return selectAudioCandidates(formats);
+    return data;
   }
-  return [];
+  return null;
+}
+
+async function fetchInnertubeAudioCandidates(videoId, client) {
+  const data = await fetchInnertubePlayer(videoId, client);
+  const formats = (data && data.streamingData && data.streamingData.adaptiveFormats) || [];
+  return selectAudioCandidates(formats);
+}
+
+/** Normalizes locale/track codes such as 'ru-RU.4' or 'en_US' to ISO 639-1 lowercase. */
+function normalizeLangCode(code) {
+  const s = String(code || '').trim().toLowerCase();
+  if (!s) return '';
+  const base = s.split('.')[0].split('-')[0].split('_')[0];
+  if (base === 'iw') return 'he';
+  if (base === 'in') return 'id';
+  if (base === 'jw') return 'jv';
+  return base;
+}
+
+/** Extracts original audio track language from a YouTube player JSON response. */
+function detectAudioLangFromPlayer(playerJson) {
+  if (!playerJson || typeof playerJson !== 'object') return '';
+  const af = (playerJson.streamingData && playerJson.streamingData.adaptiveFormats) || [];
+  const tracks = [];
+  for (let i = 0; i < af.length; i += 1) {
+    const f = af[i];
+    if (f && f.audioTrack && f.audioTrack.id) tracks.push(f.audioTrack);
+  }
+  if (tracks.length > 0) {
+    let picked = tracks.find((t) => /\.4$/i.test(String(t.id)) || /original|оригинальн/i.test(String(t.displayName || '')));
+    if (!picked) picked = tracks.find((t) => t.audioIsDefault === true && t.isAutoDubbed !== true);
+    if (picked && picked.id) return normalizeLangCode(picked.id);
+  }
+  const captions = (playerJson.captions && playerJson.captions.playerCaptionsTracklistRenderer && playerJson.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
+  const asrLangs = new Set();
+  for (let i = 0; i < captions.length; i += 1) {
+    const c = captions[i];
+    if (c && c.kind === 'asr' && c.languageCode) {
+      const code = normalizeLangCode(c.languageCode);
+      if (code) asrLangs.add(code);
+    }
+  }
+  if (asrLangs.size === 1) return Array.from(asrLangs)[0];
+  return '';
+}
+
+/** Detects and caches original audio language for a YouTube video ID. */
+async function detectVideoAudioLanguage(videoId) {
+  const id = String(videoId || '').trim();
+  if (!id) return '';
+  const cached = audioLangCache.get(id);
+  if (cached && Date.now() - cached.ts < VISITOR_TTL_MS) return cached.lang;
+  for (let i = 0; i < VISIONOS_CLIENTS.length; i += 1) {
+    try {
+      const data = await fetchInnertubePlayer(id, VISIONOS_CLIENTS[i]);
+      if (data && data.streamingData) {
+        const lang = detectAudioLangFromPlayer(data);
+        audioLangCache.set(id, { lang: lang, ts: Date.now() });
+        if (audioLangCache.size > 60) audioLangCache.delete(audioLangCache.keys().next().value);
+        return lang;
+      }
+    } catch (_) {}
+  }
+  return '';
 }
 
 function downloadRange(targetUrl, start, end, userAgent, hops) {
@@ -424,4 +488,12 @@ async function uploadAudio(opts) {
   return p;
 }
 
-module.exports = { uploadAudio, parseClen, selectAudioCandidates, addCpn };
+module.exports = {
+  uploadAudio,
+  parseClen,
+  selectAudioCandidates,
+  addCpn,
+  normalizeLangCode,
+  detectAudioLangFromPlayer,
+  detectVideoAudioLanguage
+};

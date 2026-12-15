@@ -91,10 +91,34 @@ async function handleTranslate(opts) {
   const videoId = String(opts.videoId || '').trim();
   if (!videoId) throw new Error('Missing videoId');
   const lang = String(opts.lang || 'ru').trim() || 'ru';
+  const targetLang = uploader.normalizeLangCode(lang);
   const wantLive = Boolean(opts.liveVoices);
   const oauthToken = String(opts.oauthToken || '').trim();
   const effectiveLive = wantLive && Boolean(oauthToken);
   const cacheKey = [videoId, lang, wantLive ? 1 : 0, effectiveLive ? 1 : 0].join('|');
+
+  if (opts.firstRequest !== false) {
+    let detectedLang = uploader.normalizeLangCode(opts.audioLang || '');
+    if (!detectedLang) {
+      detectedLang = await uploader.detectVideoAudioLanguage(videoId).catch(() => '');
+    }
+    if (detectedLang && targetLang && detectedLang === targetLang) {
+      console.log('[vot-bridge] translate', videoId, 'status=same_language', 'src=' + detectedLang, 'target=' + targetLang);
+      return {
+        status: 'same_language',
+        statusCode: -2,
+        url: '',
+        duration: 0,
+        isLivelyVoice: false,
+        remainingTime: -1,
+        translationId: '',
+        language: detectedLang,
+        totalBytes: 0,
+        message: '',
+        fallbackToStandard: false
+      };
+    }
+  }
 
   const cached = proto.translationCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < proto.CACHE_TTL_MS) return cached.data;
@@ -109,6 +133,23 @@ async function handleTranslate(opts) {
     fallbackToStandard = true;
     res = await callTranslate({ videoId, lang, liveVoices: false, oauthToken: '', duration: opts.duration, videoTitle: opts.videoTitle, firstRequest: opts.firstRequest });
   }
+  if (res.language && targetLang && uploader.normalizeLangCode(res.language) === targetLang &&
+      (res.status !== proto.STATUS_FAILED || /не требуется|совпада/i.test(res.message || ''))) {
+    console.log('[vot-bridge] translate', videoId, 'status=same_language(yandex)', 'src=' + res.language, 'target=' + targetLang);
+    return {
+      status: 'same_language',
+      statusCode: -2,
+      url: '',
+      duration: 0,
+      isLivelyVoice: false,
+      remainingTime: -1,
+      translationId: '',
+      language: res.language,
+      totalBytes: 0,
+      message: '',
+      fallbackToStandard: false
+    };
+  }
   let totalBytes = 0;
   if (res.status === proto.STATUS_FINISHED && res.url) {
     try { totalBytes = await audio.probeTotalBytes(res.url); } catch (e) { totalBytes = 0; }
@@ -121,6 +162,7 @@ async function handleTranslate(opts) {
     isLivelyVoice: res.isLivelyVoice,
     remainingTime: res.remainingTime,
     translationId: res.translationId || '',
+    language: res.language || '',
     totalBytes,
     message: res.message,
     fallbackToStandard
