@@ -7,15 +7,17 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import tarfile
+import tempfile
 import time
 
 
 APP_ID = "youtube.leanback.v4"
-VERSION = "2.9.1"
+VERSION = "2.9.2"
 IPK_NAME = f"{APP_ID}_{VERSION}_arm.ipk"
 
 BRIDGE_FILES = ("server.js", "protocol.js", "audio.js", "volume.js", "qr.js", "upload.js")
@@ -31,7 +33,7 @@ APPINFO = {
     "version": VERSION,
     "vendor": "RF1705+VOT",
     "type": "native",
-    "main": "launch.sh",
+    "main": "cobalt",
     "title": "YouTube",
     "icon": "icon.png",
     "mediumLargeIcon": "mediumLargeIcon.png",
@@ -47,14 +49,68 @@ APPINFO = {
     "requiredMemory": 512,
 }
 
-LAUNCH_SH = (
-    "#!/bin/sh\n"
-    'APP_DIR="$(cd "$(dirname "$0")" && pwd)"\n'
-    'if [ -x /usr/bin/node ] && [ -f "$APP_DIR/vot-bridge/server.js" ]; then\n'
-    '  VOT_PARENT_PID="$$" /usr/bin/node "$APP_DIR/vot-bridge/server.js" >/tmp/vot-bridge-app.log 2>&1 </dev/null &\n'
-    "fi\n"
-    'exec "$APP_DIR/cobalt" "$@"\n'
-)
+
+def build_launcher_proxy(repo: Path) -> bytes:
+    c_src = repo / "scripts" / "vot_launcher.c"
+    if not c_src.is_file():
+        raise FileNotFoundError(f"Missing launcher C source: {c_src}")
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+        stub_so = tmp / "libatomic_real.so.1"
+        out_so = tmp / "libatomic.so.1"
+        subprocess.run(
+            [
+                "clang",
+                "--target=armv7a-linux-gnueabi",
+                "-mfloat-abi=softfp",
+                "-nostdlib",
+                "-fuse-ld=lld",
+                "-shared",
+                "-Wl,-soname,libatomic_real.so.1",
+                "-x",
+                "c",
+                "/dev/null",
+                "-o",
+                str(stub_so),
+            ],
+            check=True,
+        )
+        cmd = [
+            "clang",
+            "--target=armv7a-linux-gnueabi",
+            "-mfloat-abi=softfp",
+            "-march=armv7-a",
+            "-mfpu=vfpv3",
+            "-marm",
+            "-fPIC",
+            "-O2",
+            "-ffreestanding",
+            "-fno-builtin",
+            "-fno-stack-protector",
+            "-nostdlib",
+            "-fuse-ld=lld",
+            "-shared",
+            "-Wl,-soname,libvot_launcher.so",
+            "-Wl,--disable-new-dtags",
+            "-Wl,-rpath,$ORIGIN",
+            "-Wl,--no-as-needed",
+            f"-L{tmp}",
+            "-l:libatomic_real.so.1",
+            str(c_src),
+            "-o",
+            str(out_so),
+        ]
+        subprocess.run(cmd, check=True)
+        env = {"LC_ALL": "C", "PATH": os.environ.get("PATH", "")}
+        dyn = subprocess.check_output(["readelf", "-d", str(out_so)], env=env, text=True)
+        for marker in ("libatomic_real.so.1", "libvot_launcher.so", "$ORIGIN", "INIT_ARRAY"):
+            if marker not in dyn:
+                raise RuntimeError(f"Launcher proxy missing dynamic entry {marker!r}:\n{dyn}")
+        syms = subprocess.check_output(["readelf", "-sW", str(out_so)], env=env, text=True)
+        for line in syms.splitlines():
+            if re.search(r"\bUND\s+\S+", line):
+                raise RuntimeError(f"Unexpected undefined symbol in launcher proxy: {line}")
+        return out_so.read_bytes()
 
 
 def make_tar_dir(arcname: str, mtime: int) -> tarfile.TarInfo:
@@ -174,6 +230,11 @@ def main() -> None:
         if not (icons_dir / f).is_file():
             raise FileNotFoundError(f"Missing icon asset: {icons_dir / f}")
 
+    orig_libatomic = runtime / "lib" / "libatomic.so.1"
+    if not orig_libatomic.is_file():
+        raise FileNotFoundError(f"Missing original libatomic.so.1: {orig_libatomic}")
+    proxy_libatomic_bytes = build_launcher_proxy(repo)
+
     mtime = int(time.time())
     app_rel = f"usr/palm/applications/{APP_ID}"
     data_buf = io.BytesIO()
@@ -189,12 +250,17 @@ def main() -> None:
             tf, f"./{app_rel}/appinfo.json", (json.dumps(APPINFO, indent=2) + "\n").encode("utf-8"), 0o644, mtime
         )
         installed_size += add_bytes_file(
-            tf, f"./{app_rel}/launch.sh", LAUNCH_SH.encode("utf-8"), 0o755, mtime
-        )
-        installed_size += add_bytes_file(
             tf, f"./{app_rel}/cobalt", (runtime / "cobalt").read_bytes(), 0o755, mtime
         )
-        installed_size += add_tree(tf, seen_dirs, runtime / "lib", f"{app_rel}/lib", mtime, set())
+        installed_size += add_tree(
+            tf, seen_dirs, runtime / "lib", f"{app_rel}/lib", mtime, {f"{app_rel}/lib/libatomic.so.1"}
+        )
+        installed_size += add_bytes_file(
+            tf, f"./{app_rel}/lib/libatomic.so.1", proxy_libatomic_bytes, 0o755, mtime
+        )
+        installed_size += add_bytes_file(
+            tf, f"./{app_rel}/lib/libatomic_real.so.1", orig_libatomic.read_bytes(), 0o755, mtime
+        )
         installed_size += add_tree(
             tf, seen_dirs, runtime / "content", f"{app_rel}/content", mtime, {f"{app_rel}/content/web/adblock"}
         )
